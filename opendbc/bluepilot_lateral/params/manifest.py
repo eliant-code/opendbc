@@ -59,6 +59,11 @@ SETTINGS: tuple[Setting, ...] = (
   Setting("FordLowSpeedFactor_ang", float, 1.0, PER_FRAME, "Low Speed Adjustment Factor",
           "Scales the low-speed steering response in angle mode. Adjust for personal feel. Default 1.0.",
           range=(0.5, 1.5), clamp=True),
+  # EliPilot: the speed the Low Speed Adjustment Factor applies below (full below it, gone 10 km/h above it).
+  # 0 keeps BluePilot's own blend (full below ~49 km/h, fading out by ~97 km/h).
+  Setting("FordLowSpeedBoostBelow_ang", float, 0.0, PER_FRAME, "Low Speed Adjustment Below (km/h)",
+          "The Low Speed Adjustment Factor applies below this speed and fades out over the next 10 km/h. " +
+          "0 = BluePilot's default range.", range=(0.0, 100.0), clamp=True),
   Setting("FordHighSpeedFactor_ang", float, 1.0, PER_FRAME, "High Speed Adjustment Factor",
           "Scales the high-speed steering response in angle mode. Adjust for personal feel. Default 1.0.",
           range=(0.5, 1.5), clamp=True),

@@ -122,6 +122,7 @@ def pscm_d_ref_m(v_ego_ms: float) -> float:
 # the settings angle mode reads (params/manifest.py): (attribute, key)
 ANGLE_SETTINGS = (
   ("low_speed_curv_factor", "FordLowSpeedFactor_ang"),
+  ("low_speed_boost_below_kph", "FordLowSpeedBoostBelow_ang"),  # EliPilot
   ("high_speed_curv_factor", "FordHighSpeedFactor_ang"),
   ("user_dampening_factor", "FordHighSpeedDampening_ang"),
   ("lane_change_factor_high_ang", "lane_change_factor_high_ang"),
@@ -196,6 +197,16 @@ class LateralAngleExt:
     if params is not None:
       for attr, key in ANGLE_SETTINGS:
         setattr(self, attr, value(params, key))
+
+  def high_curvature_gain(self, v_ego: float) -> float:
+    """Path-angle gain for curves (|curvature| >= 0.001), with the Low Speed Adjustment Factor."""
+    high_v = self.path_angle_gain_highC_highV * self.high_speed_curv_factor
+    if self.low_speed_boost_below_kph > 0.0:
+      # EliPilot: the factor at full strength below the chosen speed, back to 1.0 by 10 km/h above it
+      below = self.low_speed_boost_below_kph / 3.6
+      boost = float(interp(v_ego, [below, below + 10.0 / 3.6], [self.low_speed_curv_factor, 1.0]))
+      return boost * float(interp(v_ego, [13.5, 26.82], [1.30, high_v]))
+    return float(interp(v_ego, [13.5, 26.82], [(1.30 * self.low_speed_curv_factor), high_v]))
 
   def update_angle_strategy(self, CC, CS, actuators):
     """
@@ -458,7 +469,7 @@ class LateralAngleExt:
     self.low_gain_calc = interp(
       v_ego, [13.5, 26.82], [1.0, (self.path_angle_gain_lowC_highV * self.user_dampening_factor)]
     )
-    self.high_gain_calc = interp(v_ego, [13.5, 26.82], [(1.30 * self.low_speed_curv_factor), (self.path_angle_gain_highC_highV * self.high_speed_curv_factor)])
+    self.high_gain_calc = self.high_curvature_gain(v_ego)
 
     # As the curve gets bigger, we will need a little boost to the signal to to not understeer
     self.curvature_factor = interp(abs(kappa_cmd), [0.0007, 0.001], [self.low_gain_calc, self.high_gain_calc])
