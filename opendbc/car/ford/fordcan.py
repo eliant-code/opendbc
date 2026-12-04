@@ -97,7 +97,8 @@ def create_lat_ctl2_msg(packer, CAN: CanBus, mode: int, path_offset: float, path
   return packer.make_can_msg("LateralMotionControl2", CAN.main, values)
 
 
-def create_acc_msg(packer, CAN: CanBus, long_active: bool, gas: float, accel: float, stopping: bool, brake_request, v_ego_kph: float):
+def create_acc_msg(packer, CAN: CanBus, long_active: bool, gas: float, accel: float, stopping: bool, brake_request, v_ego_kph: float,
+                   gas_pred: float = -5.0):
   """
   Creates a CAN message for the Ford ACC Command.
 
@@ -112,7 +113,9 @@ def create_acc_msg(packer, CAN: CanBus, long_active: bool, gas: float, accel: fl
     "AccPrpl_A_Rq": gas,                              # Acceleration request: [-5|5.23] m/s^2
     # No observed acceleration seen from this signal alone. During stock system operation, it appears to
     # be the raw acceleration request (AccPrpl_A_Rq when positive, AccBrkTot_A_Rq when negative)
-    "AccPrpl_A_Pred": -5.0,                           # Acceleration request: [-5|5.23] m/s^2
+    # EliPilot: the transmission uses it when choosing gears; a constant -5 (heavy braking ahead) held 1st gear to
+    # 6000 rpm on a downhill pull-away (log 0000005b). The caller passes the gas request instead.
+    "AccPrpl_A_Pred": gas_pred,                       # Acceleration request: [-5|5.23] m/s^2
     "AccResumEnbl_B_Rq": 1 if long_active else 0,
     # No observed acceleration seen from this signal alone
     "AccVeh_V_Trg": v_ego_kph,                        # Target speed: [0|255] km/h

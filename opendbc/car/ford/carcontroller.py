@@ -164,7 +164,10 @@ class CarController(CarControllerBase):
 
       stopping = CC.actuators.longControlState == LongCtrlState.stopping
       # TODO: look into using the actuators packet to send the desired speed
-      can_sends.append(fordcan.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping, self.brake_request, v_ego_kph=V_CRUISE_MAX))
+      # EliPilot: predicted acceleration = the gas request, like Ford's camera, so the transmission upshifts when
+      # openpilot accelerates (it stays -5 = inactive whenever gas is inactive, e.g. braking or coasting)
+      can_sends.append(fordcan.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping, self.brake_request,
+                                              v_ego_kph=V_CRUISE_MAX, gas_pred=gas))
 
       self.accel = accel
       self.gas = gas
