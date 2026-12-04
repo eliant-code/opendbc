@@ -3,7 +3,7 @@ import unittest
 
 from numpy import interp
 
-from opendbc.bluepilot_lateral.core.lateral_angle_ext import LateralAngleExt
+from ..core.lateral_angle_ext import LateralAngleExt
 
 
 def ext(factor, below_kph, high=1.0):
