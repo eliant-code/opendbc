@@ -44,6 +44,17 @@ class BPPinionMixin:
   GEOMETRY_INDEX = 0
   PINION_SLIP_FACTOR, PINION_STEER_RATIO, PINION_WHEELBASE = GEOMETRY[0]
   cnt_pinion = 0
+  RX_QUALITY_FLAGS = {
+    **matrix.test_ford.TestFordSafetyBase.RX_QUALITY_FLAGS,
+    "SteeringPinion_Data": {"StePinCompAnEst_D_Qf": (3,)},
+  }
+
+  def _rx_check_msg(self, addr, bus, values=None):
+    # The stock Ford packer does not advance the optional BluePilot pinion counter.
+    if self.packer.dbc.addr_to_msg[addr].name == "SteeringPinion_Data":
+      values = {"StePinAn_No_Cnt": self.cnt_pinion % 16, **(values or {})}
+      self.__class__.cnt_pinion += 1
+    return super()._rx_check_msg(addr, bus, values)
 
   def __init_subclass__(cls, **kwargs):
     # a platform sets GEOMETRY_INDEX only; the geometry and the safety param follow from it
@@ -81,24 +92,22 @@ class BPPinionMixin:
   def test_rx_hook(self):
     # checksum, counter and quality flag checks: the stock matrix plus the pinion message
     for quality_flag in (True, False):
-      for msg_type in ("speed", "speed_2", "yaw", "pinion"):
+      for _, m, build in self._rx_check_builders():
+        if m.ignore_quality_flag:
+          continue
+        name = self.packer.dbc.addr_to_msg[m.addr].name
+        flags = {sig: valid[0] if quality_flag else 0 for sig, valid in self.RX_QUALITY_FLAGS[name].items()}
         self.safety.set_controls_allowed(True)
         for _ in range(10):
-          if msg_type == "speed":
-            msg = self._speed_msg(0, quality_flag=quality_flag)
-          elif msg_type == "speed_2":
-            msg = self._speed_msg_2(0, quality_flag=quality_flag)
-          elif msg_type == "yaw":
-            msg = self._yaw_rate_msg(0, 0, quality_flag=quality_flag)
-          else:
-            msg = self._pinion_msg(0, 0, quality_flag=quality_flag)
+          msg = build(flags)
           self.assertEqual(quality_flag, self._rx(msg))
           self.assertEqual(quality_flag, self.safety.get_controls_allowed())
 
         # corrupt the checksum byte; not checked on the 2nd speed source or the pinion message
         # (unknown OEM checksum: integrity is counter + quality flag)
-        msg[0].data[3] = 0
-        should_rx = msg_type in ("speed_2", "pinion") and quality_flag
+        msg = build(flags)
+        msg[0].data[3] ^= 0xff
+        should_rx = m.ignore_checksum and quality_flag
         self.assertEqual(should_rx, self._rx(msg))
         self.assertEqual(should_rx, self.safety.get_controls_allowed())
 

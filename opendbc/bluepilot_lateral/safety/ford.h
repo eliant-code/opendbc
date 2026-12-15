@@ -302,7 +302,7 @@ static inline bool ford_bp_lmc_tx(bool canfd, unsigned int raw_curvature, unsign
     dbg_prefix = "CAN Out";
   }
 
-  int desired_curvature = raw_curvature - FORD_INACTIVE_CURVATURE;
+  int desired_curvature = from_offset(raw_curvature, FORD_INACTIVE_CURVATURE);
   int desired_curvature_rate = raw_curvature_rate - inactive_curvature_rate;
   int desired_path_offset = raw_path_offset - FORD_INACTIVE_PATH_OFFSET;
   int desired_path_angle = raw_path_angle - FORD_INACTIVE_PATH_ANGLE;
@@ -337,7 +337,7 @@ static inline void ford_bp_rx_hook(const CANPacket_t *msg) {
     // angle -> curvature via vehicle model (matches VehicleModel.curvature_factor);
     // sign: firmware angle_meas is Ford wire convention (the yaw block uses +yaw/v), and
     // pinion angle correlates +0.97 with wire desired curvature on real frames -> positive.
-    float speed = SAFETY_MAX(safety.vehicle_speed.values[0] / VEHICLE_SPEED_FACTOR, 0.1);
+    float speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.values[0]), 0.1f);
     float curvature_factor = get_curvature_factor(speed, *safety_setup.ford_bp_pinion_params);
     float current_curvature = pinion_angle_rad * curvature_factor / safety_setup.ford_bp_pinion_params->steer_ratio;
     // convert current curvature into units on CAN for comparison with desired curvature

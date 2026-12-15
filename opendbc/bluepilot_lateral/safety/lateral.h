@@ -39,21 +39,21 @@ static inline bool ford_bp_curvature_rate_lookup_check(int desired_curvature, co
     // the MAX/MIN allow the desired value to reach the edge of the bounds without going under
     if (BP_HOST_CURVATURE_STATE.desired_last > highest_desired_curvature_error) {
       const int delta = (BP_HOST_CURVATURE_STATE.desired_last >= 0) ? delta_down_relaxed : delta_up_relaxed;
-      highest_desired_curvature = SAFETY_MAX(BP_HOST_CURVATURE_STATE.desired_last - delta, highest_desired_curvature_error);
+      highest_desired_curvature = safety_max_int(BP_HOST_CURVATURE_STATE.desired_last - delta, highest_desired_curvature_error);
 
     } else if (BP_HOST_CURVATURE_STATE.desired_last < lowest_desired_curvature_error) {
       const int delta = (BP_HOST_CURVATURE_STATE.desired_last <= 0) ? delta_down_relaxed : delta_up_relaxed;
-      lowest_desired_curvature = SAFETY_MIN(BP_HOST_CURVATURE_STATE.desired_last + delta, lowest_desired_curvature_error);
+      lowest_desired_curvature = safety_min_int(BP_HOST_CURVATURE_STATE.desired_last + delta, lowest_desired_curvature_error);
 
     } else {
       // already inside error boundary, don't allow commanding outside it
-      highest_desired_curvature = SAFETY_MIN(highest_desired_curvature, highest_desired_curvature_error);
-      lowest_desired_curvature = SAFETY_MAX(lowest_desired_curvature, lowest_desired_curvature_error);
+      highest_desired_curvature = safety_min_int(highest_desired_curvature, highest_desired_curvature_error);
+      lowest_desired_curvature = safety_max_int(lowest_desired_curvature, lowest_desired_curvature_error);
     }
 
     // don't enforce above the max curvature
-    lowest_desired_curvature = SAFETY_CLAMP(lowest_desired_curvature, -base->max_curvature, base->max_curvature);
-    highest_desired_curvature = SAFETY_CLAMP(highest_desired_curvature, -base->max_curvature, base->max_curvature);
+    lowest_desired_curvature = safety_clamp_int(lowest_desired_curvature, -base->max_curvature, base->max_curvature);
+    highest_desired_curvature = safety_clamp_int(highest_desired_curvature, -base->max_curvature, base->max_curvature);
   }
 
   violation |= safety_max_limit_check(desired_curvature, highest_desired_curvature, lowest_desired_curvature);
@@ -64,7 +64,7 @@ static inline bool ford_bp_curvature_rate_lookup_check(int desired_curvature, co
     // MAX_LATERAL_ACCEL used by the ISO path in steer_curvature_cmd_checks (~3.6 m/s^2). Do not
     // merge the two.
     static const float BP_MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL - (EARTH_G * AVERAGE_ROAD_ROLL);
-    const float fudged_speed = SAFETY_MAX((safety.vehicle_speed.min / VEHICLE_SPEED_FACTOR) - 1.0, 1.0);
+    const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
     const float max_curvature_accel = BP_MAX_LATERAL_ACCEL / (fudged_speed * fudged_speed);
     const int max_curvature_accel_can = (max_curvature_accel * base->curvature_to_can) + 1.;
     violation |= safety_max_limit_check(desired_curvature, max_curvature_accel_can, -max_curvature_accel_can);
