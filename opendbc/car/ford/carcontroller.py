@@ -2,6 +2,7 @@ import math
 import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, apply_hysteresis, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford import fordcan
 from opendbc.car.ford.intelligent_speed import iacc_request
 from opendbc.car.ford.values import CarControllerParams, FordFlags, CAR
@@ -35,6 +36,17 @@ def apply_creep_compensation(accel: float, v_ego: float) -> float:
   creep_accel = np.interp(accel, [0., 0.2], [creep_accel, 0.])
   accel -= creep_accel
   return float(accel)
+
+
+def acc_target_kph(long_active: bool, set_speed_ms: float) -> float:
+  """EliPilot: the target speed in ACCDATA (AccVeh_V_Trg). Upstream always sends V_CRUISE_MAX (145 km/h); Ford's
+  camera sends the speed it is aiming for. With 145 the transmission held 1st to 28 km/h / 3700 rpm while openpilot
+  accelerated (log 00000084, segments 0-1), so while openpilot controls speed this sends the cruise set speed.
+  An unset or out-of-range set speed falls back to upstream's V_CRUISE_MAX."""
+  set_kph = set_speed_ms * CV.MS_TO_KPH
+  if long_active and 0. < set_kph < V_CRUISE_MAX:
+    return set_kph
+  return float(V_CRUISE_MAX)
 
 
 class CarController(CarControllerBase):
@@ -163,11 +175,12 @@ class CarController(CarControllerBase):
         self.brake_request = True
 
       stopping = CC.actuators.longControlState == LongCtrlState.stopping
-      # TODO: look into using the actuators packet to send the desired speed
       # EliPilot: predicted acceleration = the gas request, like Ford's camera, so the transmission upshifts when
-      # openpilot accelerates (it stays -5 = inactive whenever gas is inactive, e.g. braking or coasting)
+      # openpilot accelerates (it stays -5 = inactive whenever gas is inactive, e.g. braking or coasting).
+      # Target speed = the cruise set speed, not 145 km/h (see acc_target_kph).
+      v_target_kph = acc_target_kph(CC.longActive, hud_control.setSpeed)
       can_sends.append(fordcan.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping, self.brake_request,
-                                              v_ego_kph=V_CRUISE_MAX, gas_pred=gas))
+                                              v_ego_kph=v_target_kph, gas_pred=gas))
 
       self.accel = accel
       self.gas = gas
