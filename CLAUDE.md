@@ -7,8 +7,10 @@ in the car, not how the code works.
 
 ## Git rules (always)
 - Only push to remotes owned by `eliant-code`. Never push to, open pull
-  requests against, or file issues on commaai, BluePilot or any repository
-  not owned by eliant-code.
+  requests against, file issues or discussions on, or comment on commaai,
+  BluePilot or any repository not owned by eliant-code, unless Elias
+  explicitly asks in chat for that specific post. Then show him the exact
+  text first and post it as written, from his account.
 - Work branch is `elipilot`. `master` tracks upstream commaai/opendbc;
   don't commit EliPilot changes there.
 - Push only when Elias asks. Before pushing, say in one or two plain sentences
