@@ -40,8 +40,10 @@ def apply_creep_compensation(accel: float, v_ego: float) -> float:
 
 def acc_target_kph(long_active: bool, set_speed_ms: float) -> float:
   """EliPilot: the target speed in ACCDATA (AccVeh_V_Trg). Upstream always sends V_CRUISE_MAX (145 km/h); Ford's
-  camera sends the speed it is aiming for. With 145 the transmission held 1st to 28 km/h / 3700 rpm while openpilot
-  accelerated (log 00000084, segments 0-1), so while openpilot controls speed this sends the cruise set speed.
+  camera sends the speed it is aiming for, so while openpilot controls speed this sends the cruise set speed.
+  The transmission appears to use it when choosing gears: with set speeds of 43-103 km/h, openpilot pull-aways now
+  plan 2nd at 11-14 km/h (logs 0000008d, 000000b4). It still held 1st to 27 km/h / 3,630 rpm with a 30 km/h set
+  speed (000000b2), as it did on 00000084 with 145: under investigation.
   An unset or out-of-range set speed falls back to upstream's V_CRUISE_MAX."""
   set_kph = set_speed_ms * CV.MS_TO_KPH
   if long_active and 0. < set_kph < V_CRUISE_MAX:
@@ -207,7 +209,7 @@ class CarController(CarControllerBase):
       can_sends.append(fordcan.create_acc_ui_msg(self.packer, self.CAN, self.CP, main_on, CC.latActive,
                                                  fcw_alert, CS.out.cruiseState.standstill, show_distance_bars,
                                                  hud_control, CS.acc_tja_status_stock_values,
-                                                 iacc_lamp=(1 if main_on else 0) if self.iacc_relay and CS.speed_sign_follow else None))
+                                                 iacc_lamp=int(main_on) if self.iacc_relay and CS.speed_sign_follow else None))
 
     self.main_on_last = main_on
     self.lkas_enabled_last = CC.latActive
