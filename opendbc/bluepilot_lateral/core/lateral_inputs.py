@@ -18,7 +18,7 @@ def lateral_inputs_complete(li) -> bool:
           and len(li.laneLineRightX) == MODEL_PATH_POINTS and len(li.laneLineRightY) == MODEL_PATH_POINTS
           and len(li.laneLineProbs) >= 3 and len(li.laneLineStds) >= 3
           and all(map(math.isfinite, chain(li.pathYawRate, li.pathX, li.pathY, li.laneLineLeftX, li.laneLineLeftY,
-                                           li.laneLineRightX, li.laneLineRightY, li.laneLineProbs, li.laneLineStds,
+                                           li.laneLineRightX, li.laneLineRightY, li.laneLineProbs, li.laneLineStds, li.pathSpeed,
                                            (li.steerRatio, li.stiffnessFactor, li.roll, li.angleOffsetDeg, li.lateralDelay)))))
 
 
@@ -33,6 +33,7 @@ class ModelView:
 
   def __init__(self, li):
     self.orientationRate = SimpleNamespace(z=li.pathYawRate)
+    self.velocity = SimpleNamespace(x=li.pathSpeed)  # EliPilot: empty where the host doesn't give it
     self.position = SimpleNamespace(x=li.pathX, y=li.pathY)
     # indices match modelV2.laneLines: 1 = left, 2 = right; 0 and 3 are not used
     self.laneLines = [_LaneLine([], []),

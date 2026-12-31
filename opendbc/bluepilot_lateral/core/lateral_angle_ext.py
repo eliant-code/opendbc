@@ -38,7 +38,7 @@ from ...car import DT_CTRL
 from ...car.lateral import apply_std_steer_angle_limits
 from ...car.ford.values import CarControllerParams
 from .lateral_curv_ext import LateralResult
-from .turn_boost import MISSING_GAIN, RACK_GAIN, follow_curvature, missing_curvature, start_early, step_curvature, turn_effort
+from .turn_boost import MISSING_GAIN, RACK_GAIN, follow_curvature, missing_curvature, start_early, step_curvature, turn_effort, without_followed
 from .lane_center_trim import LaneCenterTrim
 from .values_ext import (
   ANGLE_GAIN_CAN, ANGLE_GAIN_CANFD_BOF, ANGLE_GAIN_CANFD_BOF_CARS, ANGLE_GAIN_CANFD_SUV, ANGLE_GAIN_CANFD_SUV_CARS,
@@ -496,7 +496,7 @@ class LateralAngleExt:
       path_angle_calc += turn_effort_now * (asked / RACK_GAIN - path_angle_calc)
     self.turn_curvature = step_curvature(turn_effort_now * turn_target, self.turn_curvature, v_ego)
     self._turn_curvature_followed = follow_curvature(self.turn_curvature, self._turn_curvature_followed)
-    path_angle_calc -= self._turn_curvature_followed / RACK_GAIN
+    path_angle_calc = without_followed(path_angle_calc, self._turn_curvature_followed, desired_curvature, current_curvature)
     self._turn_boosted = turn_effort_now > 0.0 or (self._turn_boosted and _dbc_sat)
     path_angle = path_angle_calc
 

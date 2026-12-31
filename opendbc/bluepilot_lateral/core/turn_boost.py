@@ -8,6 +8,8 @@ Nothing changes without the blinker, above the speed below which the blinker mea
 import numpy as np
 from numpy import interp
 
+from ..host_types import MODEL_T_IDXS
+
 TURN_SPEED = (30 / 3.6, 32 / 3.6)  # m/s, full effort below, none above (the blinker means a lane change from 32 km/h)
 TURN_CURVATURE = (0.005, 0.010)  # 1/m, none below, full above (200 m and 100 m radius)
 RACK_GAIN = 0.12  # 1/m per rad: what the rack makes of a path angle at low speed (from the 31 December turns)
@@ -43,8 +45,8 @@ def start_early(desired_curvature: float, model) -> float:
   """The curvature to ask for now, so that the planned one can be reached in time. Never the other way."""
   if model is None:
     return desired_curvature
-  yaw_rate, speed, t = np.array(model.orientationRate.z), np.array(model.velocity.x), np.array(model.orientationRate.t)
-  if len(yaw_rate) == 0 or not len(yaw_rate) == len(speed) == len(t):
+  yaw_rate, speed, t = np.array(model.orientationRate.z), np.array(model.velocity.x), np.array(MODEL_T_IDXS)
+  if not len(yaw_rate) == len(speed) == len(t):
     return desired_curvature
   sign = 1.0 if desired_curvature > 0 else -1.0
   plan = sign * yaw_rate / np.maximum(speed, 1.5)
@@ -62,3 +64,12 @@ def step_curvature(target: float, last: float, v_ego: float) -> float:
 def follow_curvature(sent: float, followed: float) -> float:
   """How much of the curvature signal the rack follows by now, one frame later."""
   return float(np.clip(sent, followed - CURVATURE_RATE * 0.05, followed + CURVATURE_RATE * 0.05))
+
+
+def without_followed(path_angle: float, followed: float, desired_curvature: float, current_curvature: float) -> float:
+  """The path angle left to ask for beside the curvature the rack follows. To the other side only as far as the car is seen to
+  turn too much: how fast the rack lets go of the curvature signal is not known, and it must not be steered past straight."""
+  side = 1.0 if followed > 0 else -1.0
+  too_much = max(0.0, side * (current_curvature - desired_curvature))
+  lowest = min(0.0, side * path_angle) - too_much / RACK_GAIN
+  return side * max(side * path_angle - abs(followed) / RACK_GAIN, lowest)

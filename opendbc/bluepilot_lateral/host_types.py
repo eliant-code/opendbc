@@ -31,6 +31,7 @@ class LateralInputs:
   roll: float = 0.0
   angleOffsetDeg: float = 0.0
   lateralDelay: float = 0.0     # lateralDelay.lateralDelay
+  pathSpeed: list[float] = field(default_factory=list)    # EliPilot: modelV2.velocity.x (core/turn_boost.py), or empty
 
 
 @dataclass

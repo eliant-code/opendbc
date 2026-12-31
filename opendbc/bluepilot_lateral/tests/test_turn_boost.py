@@ -2,9 +2,13 @@
 import unittest
 from types import SimpleNamespace
 
+import numpy as np
+
 from ..core import turn_boost
 from ..core.human_turn import HumanTurnDetector
 from ..core.lateral_angle_ext import PATH_ANGLE_LIMIT, LateralAngleExt
+from ..core.lateral_inputs import ModelView
+from ..host_types import MODEL_PATH_POINTS, MODEL_T_IDXS, LateralInputs
 
 LEFT, RIGHT = -1, 1  # sign of the curvature
 
@@ -31,10 +35,10 @@ class Car:
 
 
 def plan(curvatures, v=4.5):
-  """A model plan with these curvatures, evenly spread over 2.5 s."""
-  n = len(curvatures)
-  return SimpleNamespace(orientationRate=SimpleNamespace(z=[k * v for k in curvatures], t=[2.5 * i / (n - 1) for i in range(n)]),
-                         velocity=SimpleNamespace(x=[v] * n))
+  """A model plan with these curvatures, evenly spread over 2.5 s, as the car controller gets it."""
+  li = LateralInputs(pathSpeed=[v] * MODEL_PATH_POINTS)
+  li.pathYawRate = [float(k) * v for k in np.interp(MODEL_T_IDXS, np.linspace(0, 2.5, len(curvatures)), curvatures)]
+  return ModelView(li)
 
 
 class TestTurnBoost(unittest.TestCase):
@@ -62,6 +66,18 @@ class TestTurnBoost(unittest.TestCase):
       self.assertLess(ahead(.08, [.08, .06, .04, .02] + [0.] * 7), .08)
       self.assertGreaterEqual(ahead(.02, [.02, 0., -.1] + [-.1] * 8), 0.)  # never the other way
     self.assertEqual(turn_boost.start_early(.05, None), .05)
+    self.assertEqual(turn_boost.start_early(.05, ModelView(LateralInputs(pathYawRate=[.5] * MODEL_PATH_POINTS))), .05)  # a host without the speed
+
+  def test_not_steered_past_straight(self):
+    for side in (LEFT, RIGHT):
+      car = Car()
+      car.run(side * .08, blinker=side)
+      for angle, _ in car.run(0., frames=100, blinker=side):  # the car already goes straight
+        self.assertGreaterEqual(side * angle, -1e-9)
+      car.run(side * .08, blinker=side)
+      still_turning = car.run(0., frames=30, blinker=side, curvature=side * .01)
+      self.assertLess(min(side * angle for angle, _ in still_turning), -.05)
+      self.assertGreaterEqual(min(side * angle for angle, _ in still_turning), -.01 / turn_boost.RACK_GAIN - 1e-9)
 
   def test_no_curvature_without_steering(self):
     car = Car()
