@@ -38,6 +38,7 @@ from ...car import DT_CTRL
 from ...car.lateral import apply_std_steer_angle_limits
 from ...car.ford.values import CarControllerParams
 from .lateral_curv_ext import LateralResult
+from .turn_boost import TURN_EFFORT, missing_curvature, turn_effort
 from .lane_center_trim import LaneCenterTrim
 from .values_ext import (
   ANGLE_GAIN_CAN, ANGLE_GAIN_CANFD_BOF, ANGLE_GAIN_CANFD_BOF_CARS, ANGLE_GAIN_CANFD_SUV, ANGLE_GAIN_CANFD_SUV_CARS,
@@ -125,7 +126,7 @@ def pscm_d_ref_m(v_ego_ms: float) -> float:
 # the settings angle mode reads (params/manifest.py): (attribute, key)
 ANGLE_SETTINGS = (
   ("low_speed_curv_factor", "FordLowSpeedFactor_ang"),
-  ("low_speed_boost_below_kph", "FordLowSpeedBoostBelow_ang"),  # EliPilot
+  ("low_speed_turns", "LowSpeedTurns_ang"),  # EliPilot (turn_boost.py)
   ("high_speed_curv_factor", "FordHighSpeedFactor_ang"),
   ("user_dampening_factor", "FordHighSpeedDampening_ang"),
   ("lane_change_factor_high_ang", "lane_change_factor_high_ang"),
@@ -172,6 +173,7 @@ class LateralAngleExt:
     self.sim_curvature_last = 0.0           # shadow curvature-mode last for the curvatureRateLimited sim
     # Exit detection: track previous desired curvature to sense when planner is actively reducing
     self._desired_curvature_last = 0.0
+    self._turn_boosted = False  # EliPilot: until the path angle is clear of its limit after a boosted turn
     # Human-turn override: while the driver manually turns, lateral is forced inactive (mode 0,
     # all-zero signals) instead of winding path_angle into a stale command the PSCM can't cleanly
     # reconcile on release (2-3 s re-engage dead time observed on Mach-E). See module docstring.
@@ -204,11 +206,6 @@ class LateralAngleExt:
   def high_curvature_gain(self, v_ego: float) -> float:
     """Path-angle gain for curves (|curvature| >= 0.001), with the Low Speed Adjustment Factor."""
     high_v = self.path_angle_gain_highC_highV * self.high_speed_curv_factor
-    if self.low_speed_boost_below_kph > 0.0:
-      # EliPilot: the factor at full strength below the chosen speed, back to 1.0 by 10 km/h above it
-      below = self.low_speed_boost_below_kph / 3.6
-      boost = float(interp(v_ego, [below, below + 10.0 / 3.6], [self.low_speed_curv_factor, 1.0]))
-      return boost * float(interp(v_ego, [13.5, 26.82], [1.30, high_v]))
     return float(interp(v_ego, [13.5, 26.82], [(1.30 * self.low_speed_curv_factor), high_v]))
 
   def update_angle_strategy(self, CC, CS, actuators):
@@ -417,6 +414,11 @@ class LateralAngleExt:
     requested_curvature = predicted_curvature * b_blend + desired_curvature * (1.0 - b_blend)
     self._desired_curvature_last = desired_curvature
 
+    # EliPilot: in a turn asked for with the blinker, follow the plan itself: the model's prediction starts from how the car
+    # turns now, so it asks for less while the car is behind
+    turn_effort_now = turn_effort(CS.out, v_ego, desired_curvature) if self.low_speed_turns else 0.0
+    requested_curvature += turn_effort_now * (desired_curvature - requested_curvature)
+
     if self.inputs.model is not None:
       self.lane_change = self.inputs.model.meta.laneChangeState in (1, 2, 3)
     else:
@@ -478,6 +480,10 @@ class LateralAngleExt:
     self.curvature_factor = interp(abs(kappa_cmd), [0.0007, 0.001], [self.low_gain_calc, self.high_gain_calc])
 
     path_angle_calc = kappa_cmd * v_ego * self.curvature_factor
+    if turn_effort_now > 0.0:  # EliPilot
+      missing = missing_curvature(desired_curvature, current_curvature)
+      path_angle_calc += turn_effort_now * TURN_EFFORT * missing * v_ego * self.curvature_factor
+    self._turn_boosted = turn_effort_now > 0.0 or (self._turn_boosted and _dbc_sat)
     path_angle = path_angle_calc
 
     # PSCM authority limit clamp.
@@ -487,7 +493,7 @@ class LateralAngleExt:
     # Hard saturation (_in_hard_sat): block increases AND rate-limit decreases to _PSCM_SAT_UNWIND_RATE.
     #   Without the decrease cap, model+planner drop path_angle at ~0.36 rad/s at a sharp apex,
     #   driving desired steering 30°+ ahead of actual while the PSCM is pinned, causing a snap when released.
-    if _in_hard_sat:
+    if _in_hard_sat and not (self._turn_boosted and _pscm_lim < 2):  # EliPilot: a boosted turn is at the limit on purpose
       _last = self.shared.path_angle_last
       _last_mag = abs(_last)
       _curr_mag = abs(path_angle)
