@@ -41,6 +41,14 @@ def missing_curvature(desired_curvature: float, current_curvature: float) -> flo
   return min(0.0, desired_curvature - current_curvature)
 
 
+def room_after_peak(plan, t, rate: float, ahead: float) -> float:
+  """The most curvature from which the wheel, at this rate, can still follow the plan's way out of the bend. The plan starts from
+  how the car turns now, so what comes before its peak is the way in, and says nothing about the end."""
+  horizon = int(np.sum(t <= ahead))
+  peak = int(np.argmax(plan[:horizon]))
+  return float(np.min((plan + rate * t)[peak:horizon]))
+
+
 def start_early(desired_curvature: float, model) -> float:
   """The curvature to ask for now, so that the planned one can be reached in time. Never the other way."""
   if model is None:
@@ -52,7 +60,7 @@ def start_early(desired_curvature: float, model) -> float:
   plan = sign * yaw_rate / np.maximum(speed, 1.5)
   now = abs(desired_curvature)
   need = max(now, float(np.max((plan - TURN_IN[0] * t)[t <= TURN_IN[1]])))  # what comes needs at least this much now
-  room = min(now, float(np.min((plan + TURN_OUT[0] * t)[t <= TURN_OUT[1]])))  # what comes allows at most this much now
+  room = min(now, room_after_peak(plan, t, *TURN_OUT))  # what comes allows at most this much now
   return sign * max(0.0, need + room - now)
 
 

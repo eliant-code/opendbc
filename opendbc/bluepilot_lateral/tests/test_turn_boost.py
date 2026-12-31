@@ -65,6 +65,8 @@ class TestTurnBoost(unittest.TestCase):
       self.assertGreater(ahead(.02, [.02, .03, .05, .08, .1] + [.1] * 6), .02)
       self.assertLess(ahead(.08, [.08, .06, .04, .02] + [0.] * 7), .08)
       self.assertGreaterEqual(ahead(.02, [.02, 0., -.1] + [-.1] * 8), 0.)  # never the other way
+      # the plan starts from how the car turns now: on the way in that isn't the end of the turn
+      self.assertGreaterEqual(ahead(.08, [0., .04, .07, .08] + [.08] * 7), .08)
     self.assertEqual(turn_boost.start_early(.05, None), .05)
     self.assertEqual(turn_boost.start_early(.05, ModelView(LateralInputs(pathYawRate=[.5] * MODEL_PATH_POINTS))), .05)  # a host without the speed
 
