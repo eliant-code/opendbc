@@ -11,6 +11,9 @@ GearShifter = structs.CarState.GearShifter
 TransmissionType = structs.CarParams.TransmissionType
 
 
+CAMERA_ACC_MAX_AGE = 20  # carState frames (0.2 s): 10 missed camera ACCDATA
+
+
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
@@ -25,6 +28,9 @@ class CarState(CarStateBase):
     # and restores it across drives (FordSpeedSignTolerance).
     self.speed_sign_follow = False
     self.speed_sign_tolerance_kph: int | None = None
+    # EliPilot: the camera's request to cut engine torque in an emergency braking event (camera_aeb_torque_cut)
+    self.stock_aeb_torque_cut = False
+    self._camera_acc_age = CAMERA_ACC_MAX_AGE
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -57,7 +63,8 @@ class CarState(CarStateBase):
     ret.steerFaultPermanent = cp.vl["EPAS_INFO"]["EPAS_Failure"] in (2, 3)
     ret.espDisabled = cp.vl["Cluster_Info1_FD1"]["DrvSlipCtlMde_D_Rq"] != 0  # 0 is default mode
     # the PSCM stops lane assist (LaActAvail_D_Actl -> 0) when ABS is active
-    ret.espActive = bool(cp.vl["DesiredTorqBrk"]["AbsActv_B_Actl"])
+    # EliPilot: or stability-control braking, on which it stops as well (as BluePilot)
+    ret.espActive = bool(cp.vl["DesiredTorqBrk"]["AbsActv_B_Actl"]) or bool(cp.vl["DesiredTorqBrk"]["StabCtlBrkActv_B_Actl"])
 
     if self.CP.flags & FordFlags.CANFD:
       # this signal is always 0 on non-CAN FD cars
@@ -73,6 +80,11 @@ class CarState(CarStateBase):
     ret.accFaulted = cp.vl["EngBrakeData"]["CcStat_D_Actl"] in (1, 2)
     if not self.CP.openpilotLongitudinalControl:
       ret.accFaulted = ret.accFaulted or cp_cam.vl["ACCDATA"]["CmbbDeny_B_Actl"] == 1
+    else:
+      # EliPilot: with very hot brakes the ABS stops braking for cruise, and cruise itself stays on (as BluePilot). Only with
+      # cruise on: the ABS also sets this for a few seconds after the ignition is turned on
+      ret.accFaulted = ret.accFaulted or (ret.cruiseState.enabled and cp.vl["DesiredTorqBrk"]["AccBrkDis_B_Actl"] == 1)
+      self.stock_aeb_torque_cut = self.camera_aeb_torque_cut(cp_cam)
 
     # gear
     if self.CP.transmissionType == TransmissionType.automatic:
@@ -129,10 +141,23 @@ class CarState(CarStateBase):
 
     return ret
 
+  def camera_aeb_torque_cut(self, cp_cam) -> bool:
+    """EliPilot: in openpilot longitudinal the camera's ACCDATA doesn't reach the car, and with it this request to the engine. The
+    car controller copies it into its own ACCDATA (as BluePilot). The braking itself (ACCDATA_2) isn't blocked."""
+    self._camera_acc_age = 0 if len(cp_cam.vl_all["ACCDATA"]["CmbbEngTqMn_B_Rq"]) else min(self._camera_acc_age + 1, CAMERA_ACC_MAX_AGE)
+    return self._camera_acc_age < CAMERA_ACC_MAX_AGE and cp_cam.vl["ACCDATA"]["CmbbEngTqMn_B_Rq"] == 1
+
   @staticmethod
   def get_can_parsers(CP):
+    cam = [
+      # EliPilot: IPMA_Data2 (1 Hz) is optional, so a car without it never makes the parser invalid
+      ("IPMA_Data2", float("nan")),
+      # EliPilot: 1 Hz, and more often when it changes: a rate learned from such a burst would make it invalid later (as BluePilot)
+      ("IPMA_Data", 1),
+    ]
+    if CP.openpilotLongitudinalControl:
+      cam.append(("ACCDATA", float("nan")))  # EliPilot: optional, see camera_aeb_torque_cut
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).main),
-      # EliPilot: IPMA_Data2 (1 Hz) is optional, so a car without it never makes the parser invalid
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [("IPMA_Data2", float("nan"))], CanBus(CP).camera),
+      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam, CanBus(CP).camera),
     }

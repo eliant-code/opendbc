@@ -25,7 +25,7 @@ from ...car.common.pid import PIDController
 from ...car import ACCELERATION_DUE_TO_GRAVITY
 from ...car.lateral import ISO_LATERAL_ACCEL, apply_std_steer_angle_limits
 from ...car.ford.values import CarControllerParams, FordFlags
-from .values_ext import BP_ANGLE_LIMITS, CURVATURE_MAX, LANE_CHANGE_FACTOR_BP, LANE_CHANGE_FACTOR_LOW
+from .values_ext import BP_ANGLE_LIMITS, BP_RESTART_LIMITS, CURVATURE_MAX, LANE_CHANGE_FACTOR_BP, LANE_CHANGE_FACTOR_LOW
 from .values_ext import MODEL_T_IDXS
 from ..params.manifest import default, value
 
@@ -73,6 +73,7 @@ def apply_ford_curvature_limits_ext(apply_curvature, apply_curvature_last, curre
   """
   max_curvature = 1  # large initial value
   curvature_deviation_limited = False
+  limits = BP_ANGLE_LIMITS
 
   # No blending at low speed due to lack of torque wind-up and inaccurate current curvature
   if v_ego_raw > 9:
@@ -81,16 +82,18 @@ def apply_ford_curvature_limits_ext(apply_curvature, apply_curvature_last, curre
                               current_curvature + CarControllerParams.CURVATURE_ERROR)
     curvature_deviation_limited = bool(abs(apply_curvature - apply_curvature_pre_error_clip) > 1e-9)
     max_curvature = abs(current_curvature) + CarControllerParams.CURVATURE_ERROR
+    if abs(apply_curvature_last - current_curvature) > CarControllerParams.CURVATURE_ERROR:  # EliPilot (values_ext.py)
+      limits = BP_RESTART_LIMITS
 
   # Curvature rate limit after driver torque limit (same inputs/order as apply_ford_curvature_limits)
   apply_curvature_before_std = apply_curvature
   apply_curvature = apply_std_steer_angle_limits(apply_curvature_before_std, apply_curvature_last, v_ego_raw,
-                                                  steering_angle, lat_active, BP_ANGLE_LIMITS)
+                                                  steering_angle, lat_active, limits)
 
   # Max one-step envelope for UI: steer_up must use pre-limit curvature (see apply_std_steer_angle_limits)
   steer_up = (apply_curvature_last * apply_curvature_before_std >= 0.0
               and abs(apply_curvature_before_std) > abs(apply_curvature_last))
-  rate_limits = BP_ANGLE_LIMITS.ANGLE_RATE_LIMIT_UP if steer_up else BP_ANGLE_LIMITS.ANGLE_RATE_LIMIT_DOWN
+  rate_limits = limits.ANGLE_RATE_LIMIT_UP if steer_up else limits.ANGLE_RATE_LIMIT_DOWN
   std_steer_angle_rate_limit = np.interp(v_ego_raw, rate_limits[0], rate_limits[1])
   std_steer_angle_limit = abs(apply_curvature_last) + abs(std_steer_angle_rate_limit)
   max_curvature = np.minimum(max_curvature, std_steer_angle_limit)
@@ -150,8 +153,6 @@ class LateralCurvExt:
 
     # Human turn detection (the detector is in the shared state, used by both modes)
     self.human_turn = False
-    self.post_reset_ramp_active = False
-    self.reset_steering_last = False
 
     # Path offset
     self.path_offset_lookup_time = 0.2  # seconds
@@ -277,29 +278,9 @@ class LateralCurvExt:
 
       # Human turn / standstill reset: after apply_ford_curvature_limits_ext (for torque-bar max_curvature),
       # force κ=0 and (below) path_angle=0 on the bus. ford.h accepts that frame (curvature 0 skips the
-      # curvature checks), but checks the frames after it as usual: a ramp back that exceeds the rate
-      # limit or sits outside the curvature error band is blocked.
+      # curvature checks); the frames after it start from zero through the same limits.
       if reset_steering == 1:
         apply_curvature = 0.0
-        self.post_reset_ramp_active = False
-      else:
-        # Detect transition from reset to normal
-        if self.reset_steering_last and not reset_steering:
-          self.post_reset_ramp_active = True
-          apply_curvature_last = 0.0  # Reset to ensure clean ramp from 0
-
-      # Post-reset ramp: gradually ramp from 0 to avoid safety limit trips
-      if self.post_reset_ramp_active:
-        apply_curvature = apply_std_steer_angle_limits(
-          requested_curvature, apply_curvature_last,
-          CS.out.vEgoRaw, 0, CC.latActive, BP_ANGLE_LIMITS)
-
-        curvature_error = abs(requested_curvature - apply_curvature)
-        curvature_threshold = max(abs(requested_curvature) * 0.1, 0.001)
-        if curvature_error < curvature_threshold:
-          self.post_reset_ramp_active = False
-
-      self.reset_steering_last = (reset_steering == 1)
 
       # Path offset: blend model position with laneline data
       if self.inputs.model is not None:

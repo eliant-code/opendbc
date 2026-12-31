@@ -120,6 +120,10 @@ BP_ANGLE_LIMITS = AngleSteeringLimits(
   _BP_ANGLE_RATE_UP,
   _BP_ANGLE_RATE_DOWN,
 )
+# EliPilot, from BluePilot's later fix: the step while the last command is still outside the window around the measured curvature,
+# as after a start from zero in a bend. The panda requires a least step toward that window, and the up table falls just short
+# of it, so every frame was refused until the bend eased.
+BP_RESTART_LIMITS = AngleSteeringLimits(BP_ANGLE_LIMITS.STEER_ANGLE_MAX, _BP_ANGLE_RATE_DOWN, _BP_ANGLE_RATE_DOWN)
 
 
 # The model's prediction times, part of the host contract (host_types.py); the strategies read it from here.

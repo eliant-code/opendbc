@@ -182,7 +182,8 @@ class CarController(CarControllerBase):
       # Target speed = the cruise set speed, not 145 km/h (see acc_target_kph).
       v_target_kph = acc_target_kph(CC.longActive, hud_control.setSpeed)
       can_sends.append(fordcan.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping, self.brake_request,
-                                              v_ego_kph=v_target_kph, gas_pred=gas))
+                                              v_ego_kph=v_target_kph, gas_pred=gas,
+                                              aeb_torque_cut=CS.stock_aeb_torque_cut))
 
       self.accel = accel
       self.gas = gas
