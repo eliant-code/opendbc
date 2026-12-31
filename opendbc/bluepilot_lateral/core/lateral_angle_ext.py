@@ -38,7 +38,7 @@ from ...car import DT_CTRL
 from ...car.lateral import apply_std_steer_angle_limits
 from ...car.ford.values import CarControllerParams
 from .lateral_curv_ext import LateralResult
-from .turn_boost import TURN_EFFORT, missing_curvature, turn_effort
+from .turn_boost import MISSING_GAIN, RACK_GAIN, follow_curvature, missing_curvature, start_early, step_curvature, turn_effort
 from .lane_center_trim import LaneCenterTrim
 from .values_ext import (
   ANGLE_GAIN_CAN, ANGLE_GAIN_CANFD_BOF, ANGLE_GAIN_CANFD_BOF_CARS, ANGLE_GAIN_CANFD_SUV, ANGLE_GAIN_CANFD_SUV_CARS,
@@ -174,6 +174,8 @@ class LateralAngleExt:
     # Exit detection: track previous desired curvature to sense when planner is actively reducing
     self._desired_curvature_last = 0.0
     self._turn_boosted = False  # EliPilot: until the path angle is clear of its limit after a boosted turn
+    self.turn_curvature = 0.0  # EliPilot: curvature sent beside the path angle in a boosted turn
+    self._turn_curvature_followed = 0.0  # ...and how much of it the rack has taken up by now
     # Human-turn override: while the driver manually turns, lateral is forced inactive (mode 0,
     # all-zero signals) instead of winding path_angle into a stale command the PSCM can't cleanly
     # reconcile on release (2-3 s re-engage dead time observed on Mach-E). See module docstring.
@@ -227,6 +229,8 @@ class LateralAngleExt:
 
     if not CC.latActive:
       self.shared.path_angle_last = 0.0
+      self.turn_curvature = 0.0
+      self._turn_curvature_followed = 0.0
       self.bp_path_angle_final = 0.0
       self.bp_angle_rate_limited = False
       self.bp_curvature_rate_limited = False
@@ -272,6 +276,8 @@ class LateralAngleExt:
       True, CS.out.steeringPressed, CS.out.steeringAngleDeg)
     if self.angle_human_turn_active:
       self.shared.path_angle_last = 0.0
+      self.turn_curvature = 0.0
+      self._turn_curvature_followed = 0.0
       self.bp_path_angle_final = 0.0
       self.bp_angle_rate_limited = False
       self.bp_curvature_rate_limited = False
@@ -326,6 +332,8 @@ class LateralAngleExt:
       self.stall_blip_frames_left -= 1
       self.angle_stall_blip_active = True
       self.shared.path_angle_last = 0.0
+      self.turn_curvature = 0.0
+      self._turn_curvature_followed = 0.0
       self.bp_path_angle_final = 0.0
       self.bp_angle_rate_limited = False
       self.bp_curvature_rate_limited = False
@@ -480,9 +488,15 @@ class LateralAngleExt:
     self.curvature_factor = interp(abs(kappa_cmd), [0.0007, 0.001], [self.low_gain_calc, self.high_gain_calc])
 
     path_angle_calc = kappa_cmd * v_ego * self.curvature_factor
-    if turn_effort_now > 0.0:  # EliPilot
-      missing = missing_curvature(desired_curvature, current_curvature)
-      path_angle_calc += turn_effort_now * TURN_EFFORT * missing * v_ego * self.curvature_factor
+    # EliPilot: in a boosted turn the rack gets the curvature signal too, and the path angle carries the rest
+    turn_target = 0.0
+    if turn_effort_now > 0.0:
+      turn_target = start_early(desired_curvature, self.inputs.model)
+      asked = turn_target + MISSING_GAIN * missing_curvature(turn_target, current_curvature)
+      path_angle_calc += turn_effort_now * (asked / RACK_GAIN - path_angle_calc)
+    self.turn_curvature = step_curvature(turn_effort_now * turn_target, self.turn_curvature, v_ego)
+    self._turn_curvature_followed = follow_curvature(self.turn_curvature, self._turn_curvature_followed)
+    path_angle_calc -= self._turn_curvature_followed / RACK_GAIN
     self._turn_boosted = turn_effort_now > 0.0 or (self._turn_boosted and _dbc_sat)
     path_angle = path_angle_calc
 
@@ -579,7 +593,7 @@ class LateralAngleExt:
     ramp_type = 2
 
     return LateralResult(
-      apply_curvature=0.0,
+      apply_curvature=self.turn_curvature,
       curvature_rate=curvature_rate,
       path_offset=path_offset,
       path_angle=path_angle,

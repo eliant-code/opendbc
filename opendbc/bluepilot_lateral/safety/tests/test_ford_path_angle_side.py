@@ -25,24 +25,26 @@ class TestFordPathAngleSide(BPFordTestCase):
   CANFD = False
 
   def test_never_packed_as_the_other_side(self):
-    for v in (5., 6.1, 7., 8.):
-      for side in (-1, 1):
-        for start in np.arange(0., .03, .001):
-          shared = SimpleNamespace(path_angle_last=0., human_turn_detector=HumanTurnDetector(), precision_type=1,
-                                   bp_curvature_deviation_limited=False)
-          inputs = SimpleNamespace(get_current_curvature=lambda CS: 0., lp=None, lateral_delay=.15, model=None)
-          ext = LateralAngleExt(SimpleNamespace(carFingerprint=""), inputs, shared)
-          ext.update_angle_params(None)
-          out = SimpleNamespace(vEgoRaw=v, vEgo=v, steeringPressed=False, steeringTorque=0., steeringAngleDeg=0.,
-                                leftBlinker=side < 0, rightBlinker=side > 0)
-          for frame in range(30):
-            k = side * min(.5 / (1.3 * v) + .02, start + .006 * frame)
-            inputs.model = SimpleNamespace(orientationRate=SimpleNamespace(z=[k * v] * 33, t=[.1 * i for i in range(33)]),
-                                           velocity=SimpleNamespace(x=[v] * 33), meta=SimpleNamespace(laneChangeState=0, laneChangeDirection=0))
-            r = ext.update_angle_strategy(SimpleNamespace(latActive=True), SimpleNamespace(out=out), SimpleNamespace(curvature=k))
-            data = bytes(self.lat(True, 0, -r.path_angle, -r.apply_curvature, 0)[0].data[0:8])
-            sent = path_angle_on_wire(data)
-            self.assertAlmostEqual(sent, -r.path_angle, delta=.0006, msg=f"{v=} {side=} {start=} {frame=}")
+    for low_speed_turns in (False, True):
+      for v in (5., 6.1, 7., 8.):
+        for side in (-1, 1):
+          for start in np.arange(0., .03, .001):
+            shared = SimpleNamespace(path_angle_last=0., human_turn_detector=HumanTurnDetector(), precision_type=1,
+                                     bp_curvature_deviation_limited=False)
+            inputs = SimpleNamespace(get_current_curvature=lambda CS: 0., lp=None, lateral_delay=.15, model=None)
+            ext = LateralAngleExt(SimpleNamespace(carFingerprint=""), inputs, shared)
+            ext.update_angle_params(None)
+            ext.low_speed_turns = low_speed_turns
+            out = SimpleNamespace(vEgoRaw=v, vEgo=v, steeringPressed=False, steeringTorque=0., steeringAngleDeg=0.,
+                                  leftBlinker=side < 0, rightBlinker=side > 0)
+            for frame in range(30):
+              k = side * min(.5 / (1.3 * v) + .02, start + .006 * frame)
+              inputs.model = SimpleNamespace(orientationRate=SimpleNamespace(z=[k * v] * 33, t=[.1 * i for i in range(33)]),
+                                             velocity=SimpleNamespace(x=[v] * 33), meta=SimpleNamespace(laneChangeState=0, laneChangeDirection=0))
+              r = ext.update_angle_strategy(SimpleNamespace(latActive=True), SimpleNamespace(out=out), SimpleNamespace(curvature=k))
+              data = bytes(self.lat(True, 0, -r.path_angle, -r.apply_curvature, 0)[0].data[0:8])
+              sent = path_angle_on_wire(data)
+              self.assertAlmostEqual(sent, -r.path_angle, delta=.0006, msg=f"{low_speed_turns=} {v=} {side=} {start=} {frame=}")
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 import unittest
 from types import SimpleNamespace
 
+from ..core import turn_boost
 from ..core.human_turn import HumanTurnDetector
-from ..core.lateral_angle_ext import FORD_DBC_PATH_ANGLE_MAX, FORD_DBC_PATH_ANGLE_MIN, LateralAngleExt
+from ..core.lateral_angle_ext import PATH_ANGLE_LIMIT, LateralAngleExt
 
 LEFT, RIGHT = -1, 1  # sign of the curvature
 
@@ -19,12 +20,21 @@ class Car:
     self.ext.update_angle_params(None)
     self.ext.low_speed_turns = enabled
 
-  def run(self, desired, frames=60, v=4.5, blinker=None, curvature=0., pressed=False, torque=0.):
+  def run(self, desired, frames=60, v=4.5, blinker=None, curvature=0., pressed=False, torque=0., active=True):
+    """The (path angle, curvature) of each frame."""
     self.curvature = curvature
     out = SimpleNamespace(vEgoRaw=v, vEgo=v, steeringPressed=pressed, steeringTorque=torque, steeringAngleDeg=0.,
                           leftBlinker=blinker in (LEFT, "both"), rightBlinker=blinker in (RIGHT, "both"))
-    return [self.ext.update_angle_strategy(SimpleNamespace(latActive=True), SimpleNamespace(out=out),
-                                           SimpleNamespace(curvature=desired)).path_angle for _ in range(frames)]
+    results = [self.ext.update_angle_strategy(SimpleNamespace(latActive=active), SimpleNamespace(out=out),
+                                              SimpleNamespace(curvature=desired)) for _ in range(frames)]
+    return [(r.path_angle, r.apply_curvature) for r in results]
+
+
+def plan(curvatures, v=4.5):
+  """A model plan with these curvatures, evenly spread over 2.5 s."""
+  n = len(curvatures)
+  return SimpleNamespace(orientationRate=SimpleNamespace(z=[k * v for k in curvatures], t=[2.5 * i / (n - 1) for i in range(n)]),
+                         velocity=SimpleNamespace(x=[v] * n))
 
 
 class TestTurnBoost(unittest.TestCase):
@@ -32,13 +42,32 @@ class TestTurnBoost(unittest.TestCase):
     self.assertEqual(Car(True).run(*args, **kwargs), Car(False).run(*args, **kwargs))
 
   def test_full_effort_while_behind(self):
-    for side, limit in ((LEFT, FORD_DBC_PATH_ANGLE_MIN), (RIGHT, FORD_DBC_PATH_ANGLE_MAX)):
-      self.assertAlmostEqual(Car().run(side * .07, blinker=side, curvature=side * .02)[-1], limit)
+    for side, limit in ((LEFT, -PATH_ANGLE_LIMIT), (RIGHT, PATH_ANGLE_LIMIT)):
+      angle, curvature = Car().run(side * .08, blinker=side, curvature=side * .02)[-1]
+      self.assertAlmostEqual(angle, limit)
+      self.assertAlmostEqual(curvature, side * turn_boost.CURVATURE_MAX)
 
   def test_nothing_extra_once_it_has_caught_up(self):
     for side in (LEFT, RIGHT):
-      for curvature in (.05, .08):
-        self.assertAlmostEqual(Car().run(side * .05, v=4.5, blinker=side, curvature=side * curvature)[-1], side * .05 * 4.5 * 1.3)
+      for measured in (.05, .08):
+        angle, curvature = Car().run(side * .05, frames=200, blinker=side, curvature=side * measured)[-1]
+        self.assertAlmostEqual(angle * turn_boost.RACK_GAIN + curvature, side * .05)
+
+  def test_starts_and_ends_ahead_of_the_plan(self):
+    for side in (LEFT, RIGHT):
+      def ahead(now, curvatures, side=side):
+        return side * turn_boost.start_early(side * now, plan([side * k for k in curvatures]))
+      self.assertAlmostEqual(ahead(.05, [.05] * 11), .05)
+      self.assertGreater(ahead(.02, [.02, .03, .05, .08, .1] + [.1] * 6), .02)
+      self.assertLess(ahead(.08, [.08, .06, .04, .02] + [0.] * 7), .08)
+      self.assertGreaterEqual(ahead(.02, [.02, 0., -.1] + [-.1] * 8), 0.)  # never the other way
+    self.assertEqual(turn_boost.start_early(.05, None), .05)
+
+  def test_no_curvature_without_steering(self):
+    car = Car()
+    car.run(-.08, blinker=LEFT)
+    self.assertEqual(car.run(-.08, frames=1, blinker=LEFT, active=False)[0], (0., 0.))
+    self.assertLessEqual(abs(car.run(-.08, frames=1, blinker=LEFT)[0][1]), .0025)  # and from zero again after that
 
   def test_only_in_a_turn_to_the_side_of_the_blinker(self):
     for side in (LEFT, RIGHT):
@@ -54,23 +83,29 @@ class TestTurnBoost(unittest.TestCase):
       opposed = Car().run(side * .07, blinker=side, pressed=True, torque=against, curvature=side * .02)
       self.assertEqual(opposed, Car(False).run(side * .07, blinker=side, pressed=True, torque=against, curvature=side * .02))
       helped = Car().run(side * .07, blinker=side, pressed=True, torque=along, curvature=side * .02)
-      self.assertGreater(abs(helped[-1]), abs(opposed[-1]))
+      self.assertGreater(abs(helped[-1][0]), abs(opposed[-1][0]))
+      self.assertEqual(opposed[-1][1], 0.)
+      self.assertNotEqual(helped[-1][1], 0.)
 
   def test_limits(self):
     for v in (1.5, 3., 5., 8.):
       for side in (LEFT, RIGHT):
-        car, last = Car(), 0.
+        car, last, last_curvature = Car(), 0., 0.
         for desired, blinker in ((.12, side), (.02, side), (.12, side), (0., None)):
-          for angle in car.run(side * desired, frames=40, v=v, blinker=blinker):
+          for angle, curvature in car.run(side * desired, frames=40, v=v, blinker=blinker):
+            self.assertLessEqual(abs(curvature - last_curvature), .0025)
+            self.assertLessEqual(abs(curvature), .02)
+            last_curvature = curvature
             self.assertLessEqual(abs(angle - last), .055 + 1e-9)
-            self.assertTrue(FORD_DBC_PATH_ANGLE_MIN <= angle <= FORD_DBC_PATH_ANGLE_MAX)
+            self.assertLessEqual(abs(angle), PATH_ANGLE_LIMIT)
             last = angle
 
   def test_lets_go_at_the_end(self):
     for blinker in (LEFT, None):  # the blinker can go off by itself first
       car = Car()
-      self.assertAlmostEqual(car.run(-.1, blinker=LEFT)[-1], FORD_DBC_PATH_ANGLE_MIN)
-      self.assertAlmostEqual(car.run(0., frames=12, blinker=blinker)[-1], 0.)
+      self.assertAlmostEqual(car.run(-.1, blinker=LEFT)[-1][0], -PATH_ANGLE_LIMIT)
+      self.assertEqual(car.run(0., frames=12, blinker=blinker)[-1][1], 0.)
+      self.assertAlmostEqual(car.run(0., frames=90, blinker=blinker)[-1][0], 0.)
 
 
 if __name__ == "__main__":

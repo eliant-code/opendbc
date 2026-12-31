@@ -1,14 +1,23 @@
 """EliPilot: full steering effort for a turn asked for with the blinker (low-speed turns), angle mode only.
 
-The rack is slow to turn in at low speed, so the car falls behind the turn the model plans. While it is behind, more is asked
-of the rack, up to the most the path angle signal and its limits allow; the extra goes as the car catches up.
+The Focus rack follows a path angle slowly (0.1 rad/s) and only so far (0.5 rad): about 28 deg/s and 140 deg of wheel. The
+curvature signal has its own rate and range in the rack and adds to it, so in these turns both are sent, as Ford's own camera
+does. The turn is also started and ended a little ahead of the plan, because the wheel needs the time.
 Nothing changes without the blinker, above the speed below which the blinker means a turn, or on gentle bends.
 """
+import numpy as np
 from numpy import interp
 
-TURN_EFFORT = 3.0  # extra request per curvature that is missing
 TURN_SPEED = (30 / 3.6, 32 / 3.6)  # m/s, full effort below, none above (the blinker means a lane change from 32 km/h)
 TURN_CURVATURE = (0.005, 0.010)  # 1/m, none below, full above (200 m and 100 m radius)
+RACK_GAIN = 0.12  # 1/m per rad: what the rack makes of a path angle at low speed (from the 31 December turns)
+MISSING_GAIN = 0.5  # extra request per curvature that is missing
+CURVATURE_RATE = 0.005  # 1/m/s: how fast the rack is taken to follow the curvature signal (0.003 to 0.01 on its relatives)
+CURVATURE_MAX = 0.0198  # 1/m, just inside the end of the curvature signal and its safety limit (0.02)
+CURVATURE_STEP_BP = (5., 16., 25.)  # m/s
+CURVATURE_STEP_V = (0.00225, 0.00126, 0.00016)  # 1/m per frame, 10% inside the safety limit
+TURN_IN = (0.04, 1.5)  # 1/m/s and s: the turn starts ahead by about half of what the rack needs, not to cut the corner
+TURN_OUT = (0.012, 2.5)  # ...and ends ahead by all of it, not to keep turning after the corner
 
 
 def turn_effort(CS, v_ego: float, desired_curvature: float) -> float:
@@ -28,3 +37,28 @@ def missing_curvature(desired_curvature: float, current_curvature: float) -> flo
   if desired_curvature > 0:
     return max(0.0, desired_curvature - current_curvature)
   return min(0.0, desired_curvature - current_curvature)
+
+
+def start_early(desired_curvature: float, model) -> float:
+  """The curvature to ask for now, so that the planned one can be reached in time. Never the other way."""
+  if model is None:
+    return desired_curvature
+  yaw_rate, speed, t = np.array(model.orientationRate.z), np.array(model.velocity.x), np.array(model.orientationRate.t)
+  if len(yaw_rate) == 0 or not len(yaw_rate) == len(speed) == len(t):
+    return desired_curvature
+  sign = 1.0 if desired_curvature > 0 else -1.0
+  plan = sign * yaw_rate / np.maximum(speed, 1.5)
+  now = abs(desired_curvature)
+  need = max(now, float(np.max((plan - TURN_IN[0] * t)[t <= TURN_IN[1]])))  # what comes needs at least this much now
+  room = min(now, float(np.min((plan + TURN_OUT[0] * t)[t <= TURN_OUT[1]])))  # what comes allows at most this much now
+  return sign * max(0.0, need + room - now)
+
+
+def step_curvature(target: float, last: float, v_ego: float) -> float:
+  step = float(interp(v_ego, CURVATURE_STEP_BP, CURVATURE_STEP_V))
+  return float(np.clip(np.clip(target, -CURVATURE_MAX, CURVATURE_MAX), last - step, last + step))
+
+
+def follow_curvature(sent: float, followed: float) -> float:
+  """How much of the curvature signal the rack follows by now, one frame later."""
+  return float(np.clip(sent, followed - CURVATURE_RATE * 0.05, followed + CURVATURE_RATE * 0.05))
