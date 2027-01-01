@@ -19,15 +19,15 @@ class Car:
     self.curvature = 0.
     self.shared = SimpleNamespace(path_angle_last=0., human_turn_detector=HumanTurnDetector(), precision_type=1,
                                   bp_curvature_deviation_limited=False)
-    inputs = SimpleNamespace(get_current_curvature=lambda CS: self.curvature, lp=None, lateral_delay=.15, model=None)
+    self.inputs = inputs = SimpleNamespace(get_current_curvature=lambda CS: self.curvature, lp=None, lateral_delay=.15, model=None)
     self.ext = LateralAngleExt(SimpleNamespace(carFingerprint=""), inputs, self.shared)
     self.ext.update_angle_params(None)
     self.ext.low_speed_turns = enabled
 
-  def run(self, desired, frames=60, v=4.5, blinker=None, curvature=0., pressed=False, torque=0., active=True):
+  def run(self, desired, frames=60, v=4.5, blinker=None, curvature=0., pressed=False, torque=0., active=True, wheel=0.):
     """The (path angle, curvature) of each frame."""
     self.curvature = curvature
-    out = SimpleNamespace(vEgoRaw=v, vEgo=v, steeringPressed=pressed, steeringTorque=torque, steeringAngleDeg=0.,
+    out = SimpleNamespace(vEgoRaw=v, vEgo=v, steeringPressed=pressed, steeringTorque=torque, steeringAngleDeg=wheel,
                           leftBlinker=blinker in (LEFT, "both"), rightBlinker=blinker in (RIGHT, "both"))
     results = [self.ext.update_angle_strategy(SimpleNamespace(latActive=active), SimpleNamespace(out=out),
                                               SimpleNamespace(curvature=desired)) for _ in range(frames)]
@@ -104,6 +104,60 @@ class TestTurnBoost(unittest.TestCase):
       self.assertGreater(abs(helped[-1][0]), abs(opposed[-1][0]))
       self.assertEqual(opposed[-1][1], 0.)
       self.assertNotEqual(helped[-1][1], 0.)
+
+  def helped(self, side, planned, turning, frames=100, enabled=True, **kwargs):
+    """The driver holds the wheel well into the turn, longer than it takes to count as an override (1.5 s, or 3 s)."""
+    car = Car(enabled)
+    car.inputs.model = plan([side * turning] + [side * planned] * 10)
+    return car, car.run(side * .05, **({'frames': frames, 'blinker': side, 'curvature': side * turning, 'pressed': True,
+                                        'torque': -2. * side, 'wheel': -side * turning * 2330} | kwargs))
+
+  def test_keeps_steering_while_the_driver_helps(self):
+    for side in (LEFT, RIGHT):
+      for planned, turning in ((.08, .04), (.08, .075), (.05, .053)):
+        with self.subTest(side=side, planned=planned, turning=turning):
+          car, sent = self.helped(side, planned, turning)
+          self.assertFalse(car.ext.angle_human_turn_active)
+          self.assertGreater(side * (sent[-1][0] * turn_boost.RACK_GAIN + sent[-1][1]), 0.)
+
+  def test_still_hands_over_to_the_driver(self):
+    for side in (LEFT, RIGHT):
+      for name, kwargs in {'turned further than the plan': {'turning': .09}, 'pushed to the other side': {'torque': 2. * side},
+                           'no blinker': {'blinker': None}, 'other blinker': {'blinker': -side}, 'both blinkers': {'blinker': "both"},
+                           'faster': {'v': 9.}, 'switched off': {'enabled': False}}.items():
+        with self.subTest(side=side, name=name):
+          car, sent = self.helped(side, .07, **({'turning': .05} | kwargs))
+          self.assertTrue(car.ext.angle_human_turn_active)
+          self.assertEqual(sent[-1], (0., 0.))
+
+  def test_an_override_stays_until_the_driver_lets_go(self):
+    for side in (LEFT, RIGHT):
+      car, _ = self.helped(side, .05, .09)
+      self.assertTrue(car.ext.angle_human_turn_active)
+      turn = {'frames': 1, 'blinker': side, 'curvature': side * .04, 'wheel': -side * 93, 'torque': -2. * side}
+      car.run(side * .05, pressed=True, **turn)  # back within the plan
+      self.assertTrue(car.ext.angle_human_turn_active)
+      car.run(side * .05, pressed=False, **turn)
+      self.assertFalse(car.ext.angle_human_turn_active)
+
+  def test_not_taken_back_while_the_driver_helps(self):
+    for side in (LEFT, RIGHT):
+      def keep(now, to_come, turning, side=side):
+        return side * turn_boost.keep_turned(side * now, side * now, side * to_come, side * turning)
+      self.assertAlmostEqual(keep(.03, .05, .042), .042)
+      self.assertAlmostEqual(keep(.03, .05, .06), .05)  # no further than the plan goes
+      self.assertAlmostEqual(keep(.03, .05, .01), .03)
+      self.assertAlmostEqual(keep(.03, .03, .042), .03)  # the turn ends: the wheel goes back
+
+  def test_no_pause_when_the_driver_lets_go_in_the_turn(self):
+    for side in (LEFT, RIGHT):
+      car, _ = self.helped(side, .05, .05)
+      held = {'blinker': side, 'curvature': side * .05, 'wheel': -side * 116}
+      for angle, curvature in car.run(side * .05, frames=40, **held):
+        self.assertFalse(car.ext.angle_stall_blip_active)
+        self.assertGreater(side * (angle * turn_boost.RACK_GAIN + curvature), .02)
+      paused = [car.run(0., frames=1) and car.ext.angle_stall_blip_active for _ in range(60)]
+      self.assertTrue(any(paused))  # it comes once the turn is over
 
   def test_limits(self):
     for v in (1.5, 3., 5., 8.):

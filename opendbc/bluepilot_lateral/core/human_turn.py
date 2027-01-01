@@ -41,7 +41,9 @@ class HumanTurnDetector:
     self._pressed_last = False
     self._press_started_preturned = False
 
-  def update(self, enabled: bool, steering_pressed: bool, steering_angle_deg: float) -> bool:
+  def update(self, enabled: bool, steering_pressed: bool, steering_angle_deg: float, helping: bool = False) -> bool:
+    """helping (EliPilot): the driver pushes along with the turn lateral control steers itself, which doesn't count towards an
+    override. One that is already latched stays until the driver lets go."""
     self._active_last = self.active
     # Was the wheel already past the angle threshold when this press began? If so the driver is
     # touching a wheel that lateral control turned (mid-curve nudge), not driving a turn -- hold
@@ -49,7 +51,7 @@ class HumanTurnDetector:
     if steering_pressed and not self._pressed_last:
       self._press_started_preturned = abs(steering_angle_deg) > HUMAN_TURN_ANGLE_DEG
     self._pressed_last = steering_pressed
-    if not enabled:
+    if not enabled or (helping and not self.active):
       self.hold_timer_s = 0.0
     elif steering_pressed and abs(steering_angle_deg) > HUMAN_TURN_ANGLE_DEG:
       self.hold_timer_s += _STEER_DT

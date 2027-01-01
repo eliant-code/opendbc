@@ -38,7 +38,10 @@ from ...car import DT_CTRL
 from ...car.lateral import apply_std_steer_angle_limits
 from ...car.ford.values import CarControllerParams
 from .lateral_curv_ext import LateralResult
-from .turn_boost import MISSING_GAIN, RACK_GAIN, follow_curvature, missing_curvature, start_early, step_curvature, turn_effort, without_followed
+from .turn_boost import (
+  MISSING_GAIN, RACK_GAIN, driver_helps, follow_curvature, keep_turned, missing_curvature, start_early, step_curvature, turn_effort,
+  turn_to_come, without_followed,
+)
 from .lane_center_trim import LaneCenterTrim
 from .values_ext import (
   ANGLE_GAIN_CAN, ANGLE_GAIN_CANFD_BOF, ANGLE_GAIN_CANFD_BOF_CARS, ANGLE_GAIN_CANFD_SUV, ANGLE_GAIN_CANFD_SUV_CARS,
@@ -272,8 +275,12 @@ class LateralAngleExt:
     # PSCM re-engage stall this prevents is not something a user should be able to opt out of.
     # On release, no jump seed: path_angle_last is 0, so the normal flow below ramps the command
     # back in through the soft ROC -- generous at human-turn speeds.
+    # EliPilot: in an indicated low-speed turn, a driver who pushes along with the plan is helping, not taking over
+    turn_effort_now = turn_effort(CS.out, v_ego, float(actuators.curvature)) if self.low_speed_turns else 0.0
+    to_come = turn_to_come(float(actuators.curvature), self.inputs.model) if turn_effort_now > 0.0 else 0.0
+    helped = driver_helps(CS.out, turn_effort_now, to_come, self.inputs.get_current_curvature(CS))
     self.angle_human_turn_active = self.shared.human_turn_detector.update(
-      True, CS.out.steeringPressed, CS.out.steeringAngleDeg)
+      True, CS.out.steeringPressed, CS.out.steeringAngleDeg, helped)
     if self.angle_human_turn_active:
       self.shared.path_angle_last = 0.0
       self.turn_curvature = 0.0
@@ -314,9 +321,10 @@ class LateralAngleExt:
     # pulse (see _PRESS_BLIP_MIN_S) -- resets the PSCM's press-induced attenuation right at
     # hand-off, while the car is straight and the command small, instead of waiting for the
     # reactive stall detector below to watch the car miss the next curve first.
+    # EliPilot: in a boosted turn the command isn't small, whatever the path angle: the pulse waits until the turn is over
     if CS.out.steeringPressed:
       self.press_timer_s += _STEER_DT
-    else:
+    elif self.turn_curvature == 0.0:
       if (self.press_timer_s >= _PRESS_BLIP_MIN_S and self.stall_blip_cooldown_s <= 0.0
           and self.stall_blip_frames_left <= 0
           and abs(self.shared.path_angle_last) < _BLIP_MAX_PATH_ANGLE):
@@ -424,7 +432,6 @@ class LateralAngleExt:
 
     # EliPilot: in a turn asked for with the blinker, follow the plan itself: the model's prediction starts from how the car
     # turns now, so it asks for less while the car is behind
-    turn_effort_now = turn_effort(CS.out, v_ego, desired_curvature) if self.low_speed_turns else 0.0
     requested_curvature += turn_effort_now * (desired_curvature - requested_curvature)
 
     if self.inputs.model is not None:
@@ -492,6 +499,8 @@ class LateralAngleExt:
     turn_target = 0.0
     if turn_effort_now > 0.0:
       turn_target = start_early(desired_curvature, self.inputs.model)
+      if helped:
+        turn_target = keep_turned(turn_target, desired_curvature, to_come, current_curvature)
       asked = turn_target + MISSING_GAIN * missing_curvature(turn_target, current_curvature)
       path_angle_calc += turn_effort_now * (asked / RACK_GAIN - path_angle_calc)
     self.turn_curvature = step_curvature(turn_effort_now * turn_target, self.turn_curvature, v_ego)

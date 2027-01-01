@@ -19,6 +19,8 @@ CURVATURE_MAX = 0.0198  # 1/m, just inside the end of the curvature signal and i
 CURVATURE_STEP_BP = (5., 16., 25.)  # m/s
 CURVATURE_STEP_V = (0.00225, 0.00126, 0.00016)  # 1/m per frame, 10% inside the safety limit
 TURN_IN = (0.04, 1.5)  # 1/m/s and s: the turn starts ahead by about half of what the rack needs, not to cut the corner
+HELP_AHEAD = 1.0  # s: the driver helps as long as the car turns no more than the plan does by then (it starts from how the car turns now)
+HELP_MARGIN = 0.004  # 1/m, about 10 deg of wheel: ...and this much
 TURN_OUT = (0.012, 2.5)  # ...and ends ahead by all of it, not to keep turning after the corner
 
 
@@ -62,6 +64,32 @@ def start_early(desired_curvature: float, model) -> float:
   need = max(now, float(np.max((plan - TURN_IN[0] * t)[t <= TURN_IN[1]])))  # what comes needs at least this much now
   room = min(now, room_after_peak(plan, t, *TURN_OUT))  # what comes allows at most this much now
   return sign * max(0.0, need + room - now)
+
+
+def turn_to_come(desired_curvature: float, model) -> float:
+  """The curvature the plan has HELP_AHEAD from now, or the one it has now if that is more. Never the other way."""
+  if model is None:
+    return desired_curvature
+  yaw_rate, speed, t = np.array(model.orientationRate.z), np.array(model.velocity.x), np.array(MODEL_T_IDXS)
+  if not len(yaw_rate) == len(speed) == len(t):
+    return desired_curvature
+  sign = 1.0 if desired_curvature > 0 else -1.0
+  return sign * max(abs(desired_curvature), sign * float(interp(HELP_AHEAD, t, yaw_rate / np.maximum(speed, 1.5))))
+
+
+def driver_helps(CS, effort: float, to_come: float, current_curvature: float) -> bool:
+  """The driver pushes the wheel into an indicated turn, and not further than the plan goes. turn_effort is nothing already when
+  the push is to the other side, without the blinker and from 32 km/h."""
+  sign = 1.0 if to_come > 0 else -1.0
+  return bool(CS.steeringPressed and effort > 0.0 and sign * (current_curvature - to_come) <= HELP_MARGIN)
+
+
+def keep_turned(target: float, desired_curvature: float, to_come: float, current_curvature: float) -> float:
+  """While the driver helps on the way in, what the wheel has been turned ahead of the plan is not taken back."""
+  sign = 1.0 if desired_curvature > 0 else -1.0
+  if abs(to_come) <= abs(desired_curvature):
+    return target
+  return sign * max(sign * target, min(sign * current_curvature, abs(to_come)))
 
 
 def step_curvature(target: float, last: float, v_ego: float) -> float:
