@@ -113,6 +113,9 @@ _STALL_MAX_BLIPS = 3         # give up on a stuck episode; devLim telemetry keep
 # the PSCM while the car is straight and the command is small -- a 300 ms lateral gap right at
 # hand-off, imperceptible, instead of a missed curve. The reactive detector above stays as backstop.
 _PRESS_BLIP_MIN_S = 0.5      # press must last this long before its release earns a pulse
+# EliPilot: not on these. The Focus rack follows as before right after a press, and it is the pulse that costs: over 2 h of drives
+# the car did about half of a bend from 0.5 to 1.5 s after a pulse, and all of it after a press of the same length without one.
+_NO_PRESS_BLIP_CARS = frozenset({"FORD_FOCUS_MK4"})
 # The pulse releases steering for 300 ms; never fire it in a curve.
 _BLIP_MAX_PATH_ANGLE = 0.10  # rad
 
@@ -192,6 +195,7 @@ class LateralAngleExt:
     self.stall_blip_count = 0         # pulses fired this stall episode
     self.angle_stall_blip_active = False
     self.press_timer_s = 0.0          # continuous steeringPressed time, for the hand-off blip
+    self.press_blip = getattr(CP, 'carFingerprint', '') not in _NO_PRESS_BLIP_CARS
 
   def update_angle_params(self, params):
     """Sets per-platform gain defaults and reads user angle-tuning params."""
@@ -325,7 +329,7 @@ class LateralAngleExt:
     if CS.out.steeringPressed:
       self.press_timer_s += _STEER_DT
     elif self.turn_curvature == 0.0:
-      if (self.press_timer_s >= _PRESS_BLIP_MIN_S and self.stall_blip_cooldown_s <= 0.0
+      if (self.press_blip and self.press_timer_s >= _PRESS_BLIP_MIN_S and self.stall_blip_cooldown_s <= 0.0
           and self.stall_blip_frames_left <= 0
           and abs(self.shared.path_angle_last) < _BLIP_MAX_PATH_ANGLE):
         self.stall_blip_frames_left = _STALL_BLIP_FRAMES

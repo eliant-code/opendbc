@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from ...car.ford.values import CAR
 from ..core import turn_boost
 from ..core.human_turn import HumanTurnDetector
 from ..core.lateral_angle_ext import PATH_ANGLE_LIMIT, LateralAngleExt
@@ -15,12 +16,12 @@ LEFT, RIGHT = -1, 1  # sign of the curvature
 
 class Car:
   """The angle strategy with a car that turns as told, not as asked."""
-  def __init__(self, enabled=True):
+  def __init__(self, enabled=True, fingerprint=""):
     self.curvature = 0.
     self.shared = SimpleNamespace(path_angle_last=0., human_turn_detector=HumanTurnDetector(), precision_type=1,
                                   bp_curvature_deviation_limited=False)
     self.inputs = inputs = SimpleNamespace(get_current_curvature=lambda CS: self.curvature, lp=None, lateral_delay=.15, model=None)
-    self.ext = LateralAngleExt(SimpleNamespace(carFingerprint=""), inputs, self.shared)
+    self.ext = LateralAngleExt(SimpleNamespace(carFingerprint=fingerprint), inputs, self.shared)
     self.ext.update_angle_params(None)
     self.ext.low_speed_turns = enabled
 
@@ -158,6 +159,24 @@ class TestTurnBoost(unittest.TestCase):
         self.assertGreater(side * (angle * turn_boost.RACK_GAIN + curvature), .02)
       paused = [car.run(0., frames=1) and car.ext.angle_stall_blip_active for _ in range(60)]
       self.assertTrue(any(paused))  # it comes once the turn is over
+
+  def after_a_nudge(self, fingerprint, desired, frames=60, v=18., press=20, **kwargs):
+    """Frames in which the steering was off, after the driver held the wheel for a second."""
+    car = Car(False, fingerprint)
+    car.run(desired, v=v, curvature=desired)
+    car.run(desired, frames=press, v=v, curvature=desired, pressed=True, torque=-2., wheel=-desired * 2330)
+    return car, [sum(car.run(desired, frames=1, v=v, **({'curvature': desired} | kwargs))[0]) == 0. for _ in range(frames)]
+
+  def test_no_pause_after_a_nudge_on_the_focus(self):
+    for desired in (-.002, .002):
+      self.assertEqual(sum(self.after_a_nudge(CAR.FORD_FOCUS_MK4, desired)[1]), 0)
+      self.assertEqual(sum(self.after_a_nudge(CAR.FORD_MUSTANG_MACH_E_MK1, desired)[1]), 6)  # BluePilot's other cars keep it
+
+  def test_reset_when_the_car_does_not_follow_stays(self):
+    for desired in (-.006, .006):
+      _, off = self.after_a_nudge(CAR.FORD_FOCUS_MK4, desired, curvature=0.)
+      self.assertGreaterEqual(sum(off), 6)
+      self.assertFalse(any(off[:8]))  # not because of the nudge
 
   def test_limits(self):
     for v in (1.5, 3., 5., 8.):
